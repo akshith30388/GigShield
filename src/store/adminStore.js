@@ -1168,6 +1168,192 @@ export const useAdminStore = create((set, get) => ({
       fraudAlerts: fraudAlerts.length,
       highRiskWorkers: workers.filter((worker) => Number(worker.riskScore || 0) > 60).length
     }
+  },
+
+  approveClaim: async (claimId, processPayout = false) => {
+    try {
+      const claims = get().claims || []
+      const claimIndex = claims.findIndex((c) => c.id === claimId)
+
+      if (claimIndex === -1) {
+        console.error(`Claim ${claimId} not found`)
+        return { success: false, error: 'Claim not found' }
+      }
+
+      const claim = claims[claimIndex]
+      const workerId = String(claim.workerPhone || claim.workerId || '').trim()
+
+      if (!workerId) {
+        console.error('Worker ID not found in claim')
+        return { success: false, error: 'Worker information missing' }
+      }
+
+      // Update claim status
+      const updatedClaim = {
+        ...claim,
+        status: processPayout ? 'paid' : 'approved',
+        approvedAt: new Date().toISOString(),
+        approvedBy: 'Admin',
+        transactionId: processPayout ? `TXN-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` : null
+      }
+
+      // Update claim in array
+      const updatedClaims = [...claims]
+      updatedClaims[claimIndex] = updatedClaim
+
+      // Update worker record with payout info if applicable
+      if (processPayout) {
+        upsertUserInUsers(workerId, (current) => {
+          const claimsArray = Array.isArray(current?.claims) ? current.claims : []
+          const updatedWorkerClaims = claimsArray.map((c) => (c.id === claimId ? updatedClaim : c))
+
+          const payoutAmount = toNumber(claim.amount || claim.payout || 0, 0)
+          const previousPayouts = toNumber(current?.totalPayouts || 0, 0)
+          const previousPaid = toNumber(current?.claimsPaid || 0, 0)
+
+          return {
+            ...current,
+            claims: updatedWorkerClaims,
+            totalPayouts: previousPayouts + payoutAmount,
+            claimsPaid: previousPaid + 1,
+            lastPayoutDate: new Date().toISOString(),
+            lastPayoutAmount: payoutAmount
+          }
+        })
+      }
+
+      set({ claims: updatedClaims })
+
+      // Emit event for claim update
+      eventBus.emit(EVENT_NAMES.CLAIM_UPDATED, {
+        claimId,
+        status: updatedClaim.status,
+        timestamp: new Date().toISOString()
+      })
+
+      get().hydrate()
+      dispatchStorageUpdate()
+
+      return {
+        success: true,
+        claim: updatedClaim,
+        message: processPayout ? 'Claim approved and payout processed' : 'Claim approved'
+      }
+    } catch (error) {
+      console.error('Error approving claim:', error)
+      return { success: false, error: error.message }
+    }
+  },
+
+  rejectClaim: (claimId, reason = 'Admin rejection') => {
+    try {
+      const claims = get().claims || []
+      const claimIndex = claims.findIndex((c) => c.id === claimId)
+
+      if (claimIndex === -1) {
+        return { success: false, error: 'Claim not found' }
+      }
+
+      const claim = claims[claimIndex]
+      const workerId = String(claim.workerPhone || claim.workerId || '').trim()
+
+      const updatedClaim = {
+        ...claim,
+        status: 'rejected',
+        rejectedAt: new Date().toISOString(),
+        rejectedBy: 'Admin',
+        rejectionReason: reason
+      }
+
+      const updatedClaims = [...claims]
+      updatedClaims[claimIndex] = updatedClaim
+
+      // Update worker record
+      if (workerId) {
+        upsertUserInUsers(workerId, (current) => {
+          const claimsArray = Array.isArray(current?.claims) ? current.claims : []
+          const updatedWorkerClaims = claimsArray.map((c) => (c.id === claimId ? updatedClaim : c))
+          const previousRejected = toNumber(current?.claimsRejected || 0, 0)
+
+          return {
+            ...current,
+            claims: updatedWorkerClaims,
+            claimsRejected: previousRejected + 1
+          }
+        })
+      }
+
+      set({ claims: updatedClaims })
+
+      eventBus.emit(EVENT_NAMES.CLAIM_REJECTED, {
+        claimId,
+        reason,
+        timestamp: new Date().toISOString()
+      })
+
+      get().hydrate()
+      dispatchStorageUpdate()
+
+      return { success: true, claim: updatedClaim }
+    } catch (error) {
+      console.error('Error rejecting claim:', error)
+      return { success: false, error: error.message }
+    }
+  },
+
+  processPayout: async (claimId, payoutMethod = 'bank_transfer') => {
+    try {
+      const claims = get().claims || []
+      const claim = claims.find((c) => c.id === claimId)
+
+      if (!claim) {
+        return { success: false, error: 'Claim not found' }
+      }
+
+      if (claim.status === 'paid') {
+        return { success: false, error: 'Claim already paid' }
+      }
+
+      // Simulate payout processing
+      const payoutAmount = toNumber(claim.amount || claim.payout || 0, 0)
+      const payoutRecord = {
+        id: `PAYOUT-${Date.now()}`,
+        claimId,
+        workerId: claim.workerId,
+        workerName: claim.workerName,
+        workerPhone: claim.workerPhone,
+        amount: payoutAmount,
+        method: payoutMethod,
+        status: 'processing',
+        initiatedAt: new Date().toISOString(),
+        completedAt: null,
+        transactionId: `TXN-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      }
+
+      // Simulate processing delay
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+
+      // Mark as completed
+      payoutRecord.status = 'completed'
+      payoutRecord.completedAt = new Date().toISOString()
+
+      // Update claim
+      get().approveClaim(claimId, true)
+
+      // Store payout record
+      const payoutHistory = JSON.parse(localStorage.getItem('payouts') || '[]')
+      payoutHistory.push(payoutRecord)
+      localStorage.setItem('payouts', JSON.stringify(payoutHistory))
+
+      return {
+        success: true,
+        payout: payoutRecord,
+        message: `Payout of ₹${payoutAmount} processed successfully`
+      }
+    } catch (error) {
+      console.error('Error processing payout:', error)
+      return { success: false, error: error.message }
+    }
   }
 }))
 

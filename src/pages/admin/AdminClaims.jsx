@@ -1,9 +1,36 @@
 import { motion } from 'framer-motion'
+import { useState } from 'react'
 import Button from '../../components/ui/Button'
+import ClaimDetailsModal from '../../components/ui/ClaimDetailsModal'
 import { useAdminStore } from '../../store/adminStore'
 
 function AdminClaims() {
-  const { claims } = useAdminStore()
+  const { claims, approveClaim, rejectClaim } = useAdminStore()
+  const [selectedClaim, setSelectedClaim] = useState(null)
+  const [isModalOpen, setIsModalOpen] = useState(false)
+
+  const handleViewClaim = (claim) => {
+    setSelectedClaim(claim)
+    setIsModalOpen(true)
+  }
+
+  const handleApproveClaim = async (claimId, processPayout) => {
+    const result = await approveClaim(claimId, processPayout)
+    if (result.success) {
+      setIsModalOpen(false)
+      setSelectedClaim(null)
+    }
+  }
+
+  const handleRejectClaim = (claimId) => {
+    const reason = prompt('Enter rejection reason:')
+    if (reason) {
+      rejectClaim(claimId, reason)
+      setIsModalOpen(false)
+      setSelectedClaim(null)
+    }
+  }
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 16 }}
@@ -53,19 +80,65 @@ function AdminClaims() {
                 <th className="py-2">Worker</th>
                 <th className="py-2">Disruption</th>
                 <th className="py-2">Amount</th>
+                <th className="py-2">Evidence</th>
+                <th className="py-2">Risk Score</th>
                 <th className="py-2">Status</th>
-                <th className="py-2">City</th>
+                <th className="py-2">Action</th>
               </tr>
             </thead>
             <tbody>
               {claims.map((claim) => (
-                <tr key={claim.id} className="border-t border-gs-border">
+                <tr key={claim.id} className="border-t border-gs-border hover:bg-gs-bg/50 transition-colors cursor-pointer">
                   <td className="py-3 font-mono text-xs text-gs-muted">{claim.id}</td>
-                  <td className="py-3">{claim.workerId || 'GS-WRK-001'}</td>
+                  <td className="py-3">{claim.workerName || claim.workerId || 'Unknown'}</td>
                   <td className="py-3">{claim.disruption}</td>
-                  <td className="py-3">{`Rs ${claim.payout || claim.calculated}`}</td>
-                  <td className="py-3">{claim.status}</td>
-                  <td className="py-3">{claim.zone || 'Hyderabad'}</td>
+                  <td className="py-3 font-semibold text-green-500">{`₹${claim.amount?.toLocaleString() || 0}`}</td>
+                  <td className="py-3">
+                    {claim.evidence?.imageData ? (
+                      <div className="flex items-center gap-2">
+                        <img
+                          src={claim.evidence.imageData}
+                          alt="Evidence"
+                          className="h-8 w-8 rounded border border-gs-border cursor-pointer hover:border-blue-500 transition-colors"
+                          onClick={() => handleViewClaim(claim)}
+                          title="Click to view full details"
+                        />
+                        <span className="text-xs text-gs-muted">📸</span>
+                      </div>
+                    ) : (
+                      <span className="text-xs text-gs-muted">--</span>
+                    )}
+                  </td>
+                  <td className="py-3">
+                    <span className={`text-xs font-semibold ${claim.fraudRiskScore >= 60 ? 'text-red-500' : claim.fraudRiskScore >= 40 ? 'text-orange-500' : 'text-green-500'}`}>
+                      {claim.fraudRiskScore}%
+                    </span>
+                  </td>
+                  <td className="py-3">
+                    <span className={`inline-block rounded-full px-2.5 py-1 text-xs font-semibold ${
+                      claim.status === 'paid' ? 'bg-green-500/10 text-green-500' :
+                      claim.status === 'approved' ? 'bg-blue-500/10 text-blue-500' :
+                      claim.status === 'rejected' ? 'bg-red-500/10 text-red-500' :
+                      'bg-yellow-500/10 text-yellow-500'
+                    }`}>
+                      {claim.status || 'pending'}
+                    </span>
+                  </td>
+                  <td className="py-3">
+                    <div className="flex gap-2">
+                      {claim.status !== 'paid' && (
+                        <button
+                          onClick={() => handleViewClaim(claim)}
+                          className="rounded bg-blue-500/10 px-2.5 py-1 text-xs font-semibold text-blue-500 hover:bg-blue-500/20 transition-colors"
+                        >
+                          {claim.status === 'paid' ? '✓ Paid' : 'Approve'}
+                        </button>
+                      )}
+                      {claim.status === 'paid' && (
+                        <span className="text-xs font-semibold text-green-500">✓ Completed</span>
+                      )}
+                    </div>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -81,6 +154,18 @@ function AdminClaims() {
           </Button>
         </div>
       </div>
+
+      {/* Claim Details Modal */}
+      <ClaimDetailsModal
+        claim={selectedClaim}
+        isOpen={isModalOpen}
+        onClose={() => {
+          setIsModalOpen(false)
+          setSelectedClaim(null)
+        }}
+        onApprove={handleApproveClaim}
+        onReject={handleRejectClaim}
+      />
     </motion.div>
   )
 }

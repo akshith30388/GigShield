@@ -91,6 +91,9 @@ export const EVENT_NAMES = {
   // Claim events
   CLAIM_TRIGGERED: 'claim_triggered',
   CLAIM_UPDATED: 'claim_updated',
+  CLAIM_REJECTED: 'claim_rejected',
+  CLAIM_APPROVED: 'claim_approved',
+  CLAIM_PAYOUT: 'claim_payout',
 
   // Disruption events
   DISRUPTION_TRIGGERED: 'disruption_triggered',
