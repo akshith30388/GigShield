@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { motion } from 'framer-motion'
+import { motion, AnimatePresence } from 'framer-motion'
 import Badge from '../../components/ui/Badge'
 import { useDashboardStore } from '../../store/dashboardStore'
 import { formatDate } from '../../utils/formatters'
@@ -17,9 +17,13 @@ function Alerts() {
     alerts = [],
     risk = {},
     riskZones = [],
+    riskScore = 0,
+    worker = {},
     generateRiskAlert
   } = useDashboardStore()
   const [isGenerating, setIsGenerating] = useState(false)
+  const [selectedAlert, setSelectedAlert] = useState(null)
+  const [alertStatus, setAlertStatus] = useState({})
 
   const zoneStats = useMemo(() => {
     const safeZones = riskZones || []
@@ -34,6 +38,20 @@ function Alerts() {
     setIsGenerating(true)
     await generateRiskAlert()
     setIsGenerating(false)
+  }
+
+  const handleMarkResolved = (alertId) => {
+    setAlertStatus((prev) => ({
+      ...prev,
+      [alertId]: 'RESOLVED'
+    }))
+  }
+
+  const handleFlagForReview = (alertId) => {
+    setAlertStatus((prev) => ({
+      ...prev,
+      [alertId]: 'FLAGGED'
+    }))
   }
 
   return (
@@ -130,22 +148,58 @@ function Alerts() {
                   : severityLower === 'medium'
                   ? 'pending'
                   : 'active'
+              const status = alertStatus[alert?.id] || null
 
               return (
-                <div
+                <motion.div
                   key={alert?.id || `${alert?.zone}-${alert?.date}`}
+                  layout
                   className="rounded-lg border border-gs-border bg-white px-4 py-3"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="text-sm font-semibold text-gs-text">{alert?.zone || '--'}</div>
-                      <div className="text-xs text-gs-muted">{formatDate(alert?.date)}</div>
+                  <div className="flex flex-col gap-3">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <div className="text-sm font-semibold text-gs-text">{alert?.zone || '--'}</div>
+                          {status && (
+                            <Badge
+                              status={status === 'RESOLVED' ? 'success' : 'warning'}
+                              label={status}
+                            />
+                          )}
+                        </div>
+                        <div className="text-xs text-gs-muted">{formatDate(alert?.date)}</div>
+                      </div>
+                      <Badge status={badgeStatus} label={severity} />
                     </div>
-                    <Badge status={badgeStatus} label={severity} />
+                    <div className="text-sm text-gs-text">{alert?.message || '--'}</div>
+                    <div className="text-xs text-gs-muted">Action: {alert?.action || '--'}</div>
+                    <div className="flex gap-2 pt-2">
+                      <button
+                        onClick={() => setSelectedAlert(alert)}
+                        className="inline-flex items-center rounded-lg border border-gs-border bg-gs-surface-2 px-3 py-1.5 text-xs font-medium text-gs-text transition hover:border-gs-electric hover:bg-gs-surface"
+                      >
+                        View Details
+                      </button>
+                      {status !== 'RESOLVED' && (
+                        <button
+                          onClick={() => handleMarkResolved(alert?.id)}
+                          className="inline-flex items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 transition hover:border-emerald-300 hover:bg-emerald-100"
+                        >
+                          Mark as Resolved
+                        </button>
+                      )}
+                      {status !== 'FLAGGED' && (
+                        <button
+                          onClick={() => handleFlagForReview(alert?.id)}
+                          className="inline-flex items-center rounded-lg border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs font-medium text-orange-700 transition hover:border-orange-300 hover:bg-orange-100"
+                        >
+                          Flag for Review
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="mt-2 text-sm text-gs-text">{alert?.message || '--'}</div>
-                  <div className="mt-1 text-xs text-gs-muted">Action: {alert?.action || '--'}</div>
-                </div>
+                </motion.div>
               )
             })}
           </div>
@@ -155,6 +209,187 @@ function Alerts() {
           </div>
         )}
       </div>
+
+      {/* Alert Details Modal */}
+      <AnimatePresence>
+        {selectedAlert && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+            onClick={() => setSelectedAlert(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-gs-border bg-white p-6 shadow-xl"
+            >
+              {/* Header */}
+              <div className="mb-6 flex items-start justify-between">
+                <div>
+                  <h2 className="text-lg font-semibold text-gs-text">🛡️ Fraud Alert Details</h2>
+                  <p className="mt-1 text-sm text-gs-muted">
+                    High-risk activity detected - {formatDate(selectedAlert?.date)}
+                  </p>
+                </div>
+                <button
+                  onClick={() => setSelectedAlert(null)}
+                  className="text-2xl text-gs-muted transition hover:text-gs-text"
+                >
+                  ×
+                </button>
+              </div>
+
+              {/* Status Badges */}
+              <div className="mb-6 flex flex-wrap gap-2">
+                <Badge status="fraud" label="Fraud" />
+                <Badge status="fraud" label="High" />
+                <Badge status="default" label={alertStatus[selectedAlert?.id] || 'CRITICAL'} />
+                {alertStatus[selectedAlert?.id] === 'RESOLVED' && (
+                  <Badge status="success" label="RESOLVED" />
+                )}
+                {alertStatus[selectedAlert?.id] === 'FLAGGED' && (
+                  <Badge status="warning" label="FLAGGED" />
+                )}
+              </div>
+
+              {/* Alerts & Monitoring Section */}
+              <div className="mb-6 rounded-lg border border-gs-border bg-gs-surface-2 p-4">
+                <h3 className="mb-4 font-semibold text-gs-text">Alerts & Monitoring</h3>
+
+                {/* Worker Information */}
+                <div className="space-y-4">
+                  {/* Worker Detail Card */}
+                  <div className="rounded-lg border border-gs-border bg-white p-4">
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <div>
+                        <div className="text-xs text-gs-muted">Worker Name</div>
+                        <div className="mt-1 text-sm font-semibold text-gs-text">
+                          {worker?.name || 'Nivesh'} in {selectedAlert?.zone || 'Hitech City'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-gs-muted">Phone</div>
+                        <div className="mt-1 text-sm font-semibold text-gs-text">{worker?.phone || '+91-XXXX-XXXX'}</div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-gs-muted">Location</div>
+                        <div className="mt-1 text-sm font-semibold text-gs-text">
+                          {worker?.area || 'JNTU'}, {worker?.city || 'Hyderabad'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-gs-muted">Area Type</div>
+                        <div className="mt-1 text-sm font-semibold text-gs-text">
+                          {worker?.areaType || 'Urban'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Risk Information Card */}
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-4">
+                    <div className="mb-3 flex items-center justify-between">
+                      <h4 className="font-semibold text-red-900">Risk Assessment</h4>
+                      <span className="inline-block rounded-full bg-red-100 px-3 py-1 text-xl font-bold text-red-700">
+                        {riskScore}%
+                      </span>
+                    </div>
+                    <p className="text-sm text-red-800">
+                      {worker?.name || 'Nivesh'} is marked at {riskScore}% risk score based on current activity and zone conditions.
+                    </p>
+                  </div>
+
+                  {/* Alert Trigger Details */}
+                  <div className="rounded-lg border border-orange-200 bg-orange-50 p-4">
+                    <h4 className="mb-2 font-semibold text-orange-900">Alert Trigger</h4>
+                    <div className="space-y-2 text-sm text-orange-800">
+                      <p>
+                        <span className="font-semibold">Zone:</span> {selectedAlert?.zone || '--'}
+                      </p>
+                      <p>
+                        <span className="font-semibold">Severity:</span> {selectedAlert?.severity || 'Medium'}
+                      </p>
+                      <p>
+                        <span className="font-semibold">Message:</span> {selectedAlert?.message || '--'}
+                      </p>
+                      <p>
+                        <span className="font-semibold">Recommended Action:</span> {selectedAlert?.action || '--'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Risk Metrics */}
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <div className="rounded-lg border border-gs-border bg-white p-3">
+                      <div className="text-xs text-gs-muted">Weather Condition</div>
+                      <div className="mt-1 text-sm font-semibold text-gs-text">{risk?.weather || 'Clear'}</div>
+                    </div>
+                    <div className="rounded-lg border border-gs-border bg-white p-3">
+                      <div className="text-xs text-gs-muted">Air Quality Index</div>
+                      <div className="mt-1 text-sm font-semibold text-gs-text">{risk?.aqi || 'Moderate'}</div>
+                    </div>
+                  </div>
+
+                  {/* Timeline */}
+                  <div className="rounded-lg border border-gs-border bg-white p-4">
+                    <h4 className="mb-3 font-semibold text-gs-text">Timeline</h4>
+                    <div className="space-y-2 text-sm text-gs-muted">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-block h-2 w-2 rounded-full bg-red-500"></span>
+                        Alert triggered {formatDate(selectedAlert?.date)}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="inline-block h-2 w-2 rounded-full bg-yellow-500"></span>
+                        Worker notified immediately
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="inline-block h-2 w-2 rounded-full bg-blue-500"></span>
+                        Admin dashboard updated
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex gap-3 pt-4">
+                {alertStatus[selectedAlert?.id] !== 'RESOLVED' && (
+                  <button
+                    onClick={() => {
+                      handleMarkResolved(selectedAlert?.id)
+                      setSelectedAlert(null)
+                    }}
+                    className="flex-1 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 font-medium text-emerald-700 transition hover:border-emerald-300 hover:bg-emerald-100"
+                  >
+                    ✓ Mark as Resolved
+                  </button>
+                )}
+                {alertStatus[selectedAlert?.id] !== 'FLAGGED' && (
+                  <button
+                    onClick={() => {
+                      handleFlagForReview(selectedAlert?.id)
+                      setSelectedAlert(null)
+                    }}
+                    className="flex-1 rounded-lg border border-orange-200 bg-orange-50 px-4 py-2 font-medium text-orange-700 transition hover:border-orange-300 hover:bg-orange-100"
+                  >
+                    🚩 Flag for Review
+                  </button>
+                )}
+                <button
+                  onClick={() => setSelectedAlert(null)}
+                  className="flex-1 rounded-lg border border-gs-border bg-gs-surface-2 px-4 py-2 font-medium text-gs-text transition hover:border-gs-electric hover:bg-gs-surface"
+                >
+                  Close
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.div>
   )
 }

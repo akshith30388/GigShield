@@ -3,6 +3,7 @@ import { useAuthStore } from '../../store/authStore'
 
 const links = [
   { label: 'Overview', to: '/dashboard' },
+  { label: 'Profile', to: '/dashboard/profile' },
   { label: 'Policy', to: '/dashboard/policy' },
   { label: 'Work Tracker', to: '/dashboard/work' },
   { label: 'Gig Score', to: '/dashboard/gigscore' },

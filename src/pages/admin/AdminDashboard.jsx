@@ -391,6 +391,7 @@ function AdminDashboard() {
           amount: toNumber(claim?.amount ?? claim?.payout ?? claim?.calculated, 0),
           status: normalizeClaimStatus(claim?.status),
           fraudRiskScore: toNumber(claim?.fraudRiskScore ?? worker.riskScore, 0),
+          evidence: claim?.evidence || null,
           timestamp:
             parseDate(claim?.date || claim?.timestamp || claim?.createdAt)?.toISOString() ||
             new Date().toISOString()
@@ -1667,6 +1668,7 @@ function AdminDashboard() {
                           <th className="p-3 text-left font-semibold text-gs-text">Worker</th>
                           <th className="p-3 text-left font-semibold text-gs-text">Disruption</th>
                           <th className="p-3 text-left font-semibold text-gs-text">Amount</th>
+                          <th className="p-3 text-left font-semibold text-gs-text">Evidence (GPS)</th>
                           <th className="p-3 text-left font-semibold text-gs-text">Risk Score</th>
                           <th className="p-3 text-left font-semibold text-gs-text">Status</th>
                         </tr>
@@ -1678,6 +1680,35 @@ function AdminDashboard() {
                             <td className="p-3 text-gs-text">{claim.workerName}</td>
                             <td className="p-3 text-gs-muted">{claim.disruption}</td>
                             <td className="p-3 font-semibold text-gs-text">{formatCurrency(claim.amount)}</td>
+                            <td className="p-3 text-xs text-gs-muted">
+                              {claim?.evidence?.imageData ? (
+                                <div className="space-y-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      window.open(
+                                        claim.evidence.imageData,
+                                        '_blank',
+                                        'noopener,noreferrer'
+                                      )
+                                    }
+                                    className="rounded border border-gs-electric px-2 py-1 text-[11px] font-semibold text-gs-electric transition hover:bg-cyan-50"
+                                  >
+                                    View Image
+                                  </button>
+                                  {claim?.evidence?.gps ? (
+                                    <div>
+                                      {Number(claim.evidence.gps.latitude).toFixed(4)},{' '}
+                                      {Number(claim.evidence.gps.longitude).toFixed(4)}
+                                    </div>
+                                  ) : (
+                                    <div>GPS not available</div>
+                                  )}
+                                </div>
+                              ) : (
+                                '--'
+                              )}
+                            </td>
                             <td className="p-3 text-gs-text">{Math.round(claim.fraudRiskScore)}%</td>
                             <td className="p-3">
                               <Badge

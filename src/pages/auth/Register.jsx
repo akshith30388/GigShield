@@ -14,21 +14,84 @@ import {
   stepOneSchema,
   stepTwoSchema
 } from '../../utils/validation'
+import { calculateTrustScore } from '../../utils/scoreFormulas'
 import { useAuthStore } from '../../store/authStore'
+import { detectLocationWithGoogle, mockDetectLocation } from '../../utils/areaClassification'
+import { sendOtpEmail, maskEmail } from '../../utils/emailService'
+import idProofRef from '../../assets/idproof.jpeg'
 
-const DEMO_OTP = '1234'
-const DEMO_OTP_LENGTH = DEMO_OTP.length
+const OTP_LENGTH = 6
+
+/* ─── ID Proof Validation ─── */
+const getIdProofDimensions = () => {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => {
+      resolve({ width: img.width, height: img.height, aspectRatio: img.width / img.height })
+    }
+    img.onerror = () => reject(new Error('Failed to load reference image'))
+    img.src = idProofRef
+  })
+}
+
+const validateIdProofImage = async (file) => {
+  return new Promise((resolve) => {
+    if (!file || !file.type.startsWith('image/')) {
+      return resolve({ valid: false, error: 'ID proof is not valid. Please upload an image file.' })
+    }
+
+    // Get reference dimensions
+    getIdProofDimensions()
+      .then((refDims) => {
+        const reader = new FileReader()
+        reader.onload = (e) => {
+          const img = new Image()
+          img.onload = () => {
+            const uploadedDims = { width: img.width, height: img.height, aspectRatio: img.width / img.height }
+            
+            // Check if uploaded image matches reference (with 5% tolerance)
+            const widthMatch = Math.abs(uploadedDims.width - refDims.width) / refDims.width < 0.05
+            const heightMatch = Math.abs(uploadedDims.height - refDims.height) / refDims.height < 0.05
+            const aspectRatioMatch = Math.abs(uploadedDims.aspectRatio - refDims.aspectRatio) / refDims.aspectRatio < 0.05
+            
+            if (widthMatch && heightMatch && aspectRatioMatch) {
+              return resolve({ valid: true, error: null })
+            } else {
+              return resolve({
+                valid: false,
+                error: 'ID proof is not valid. Please upload the correct ID proof image with proper dimensions.'
+              })
+            }
+          }
+          img.onerror = () => {
+            return resolve({
+              valid: false,
+              error: 'ID proof is not valid. The uploaded file could not be processed.'
+            })
+          }
+          img.src = e.target.result
+        }
+        reader.readAsDataURL(file)
+      })
+      .catch(() => {
+        return resolve({
+          valid: false,
+          error: 'ID proof is not valid. Unable to validate the reference image.'
+        })
+      })
+  })
+}
 
 /* ─── city → tier mapping ─── */
 const cityTierMap = {
-  // Metro / Urban cities
+  // Metro / Urban cities (19 + more)
   mumbai: 'Urban', delhi: 'Urban', bangalore: 'Urban', bengaluru: 'Urban',
   hyderabad: 'Urban', chennai: 'Urban', kolkata: 'Urban', pune: 'Urban',
   ahmedabad: 'Urban', jaipur: 'Urban', lucknow: 'Urban', surat: 'Urban',
   noida: 'Urban', gurgaon: 'Urban', gurugram: 'Urban', chandigarh: 'Urban',
   kochi: 'Urban', indore: 'Urban', bhopal: 'Urban', nagpur: 'Urban',
   visakhapatnam: 'Urban', coimbatore: 'Urban', thiruvananthapuram: 'Urban',
-  // Semi-Urban cities
+  // Semi-Urban cities (expanded list)
   mysuru: 'Semi-Urban', mysore: 'Semi-Urban', mangalore: 'Semi-Urban',
   mangaluru: 'Semi-Urban', hubli: 'Semi-Urban', belgaum: 'Semi-Urban',
   belagavi: 'Semi-Urban', vijayawada: 'Semi-Urban', guntur: 'Semi-Urban',
@@ -37,13 +100,16 @@ const cityTierMap = {
   udaipur: 'Semi-Urban', agra: 'Semi-Urban', varanasi: 'Semi-Urban',
   dehradun: 'Semi-Urban', ranchi: 'Semi-Urban', raipur: 'Semi-Urban',
   bhubaneswar: 'Semi-Urban', madurai: 'Semi-Urban', tiruchirappalli: 'Semi-Urban',
-  salem: 'Semi-Urban', kozhikode: 'Semi-Urban', thrissur: 'Semi-Urban'
+  salem: 'Semi-Urban', kozhikode: 'Semi-Urban', thrissur: 'Semi-Urban',
+  jabalpur: 'Semi-Urban', ghaziabad: 'Semi-Urban', ludhiana: 'Semi-Urban',
+  amritsar: 'Semi-Urban', bareilly: 'Semi-Urban', kanpur: 'Semi-Urban'
 }
 
 const getCityTier = (city) => {
-  if (!city) return 'Rural'
+  if (!city) return 'Semi-Urban'
   const key = city.trim().toLowerCase()
-  return cityTierMap[key] || 'Rural'
+  // Return the tier from map, or default to Semi-Urban (not Rural) to prevent misclassification
+  return cityTierMap[key] || 'Semi-Urban'
 }
 
 const experienceOptions = ['Less than 1 year', '1-2 years', '2-5 years', '5+ years']
@@ -91,6 +157,11 @@ function Register() {
   /* AI verification state */
   const [verifyIndex, setVerifyIndex] = useState(0)
   const [trustScore, setTrustScore] = useState(null)
+  const [trustBreakdown, setTrustBreakdown] = useState(null)
+
+  /* OTP sending state */
+  const [otpSending, setOtpSending] = useState(false)
+  const [currentOtp, setCurrentOtp] = useState(null)
 
   const form = useForm({
     defaultValues: {
@@ -126,6 +197,7 @@ function Register() {
     if (step !== 5) return
     setVerifyIndex(0)
     setTrustScore(null)
+    setTrustBreakdown(null)
 
     let i = 0
     const interval = setInterval(() => {
@@ -134,14 +206,29 @@ function Register() {
         setVerifyIndex(i)
       } else {
         clearInterval(interval)
-        // simulate score between 72-98
-        const score = Math.floor(Math.random() * 27) + 72
-        setTrustScore(score)
+        const result = calculateTrustScore({
+          fullName: form.getValues('fullName'),
+          phone: form.getValues('phone'),
+          email: form.getValues('email'),
+          dob: form.getValues('dob'),
+          city: form.getValues('city'),
+          state: form.getValues('state'),
+          address: form.getValues('address'),
+          platform: form.getValues('platform'),
+          partnerId: form.getValues('partnerId'),
+          experience: form.getValues('experience'),
+          hasLocation: Boolean(location?.lat && location?.lng),
+          hasIdProof: Boolean(proofFile),
+          locationLabel: location?.label || ''
+        })
+
+        setTrustScore(result.score)
+        setTrustBreakdown(result.components)
       }
     }, 900)
 
     return () => clearInterval(interval)
-  }, [step])
+  }, [step, form, location, proofFile])
 
   /* ── helpers ── */
   const validateStep = (schema) => {
@@ -156,39 +243,95 @@ function Register() {
     return false
   }
 
-  const handleEnableLocation = useCallback(() => {
+  const handleEnableLocation = useCallback(async () => {
     if (!navigator.geolocation) {
-      setLocation(DEFAULT_LOCATION)
+      // Fallback to default location
+      const defaultLoc = await mockDetectLocation()
+      setLocation({
+        lat: defaultLoc.coordinates[0],
+        lng: defaultLoc.coordinates[1],
+        label: `${defaultLoc.city}, ${defaultLoc.state}`
+      })
+      form.setValue('city', defaultLoc.city)
+      form.setValue('state', defaultLoc.state)
       setLocError('Geolocation not supported — using default location.')
       return
     }
+
     setLocLoading(true)
     setLocError('')
+
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLocation({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          label: `${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)}`
-        })
-        setLocLoading(false)
+      async (pos) => {
+        try {
+          const latitude = pos.coords.latitude
+          const longitude = pos.coords.longitude
+
+          // Reverse-geocode coordinates to get city and state
+          const locationData = await detectLocationWithGoogle(latitude, longitude)
+
+          setLocation({
+            lat: latitude,
+            lng: longitude,
+            label: `${locationData.city}, ${locationData.state}`
+          })
+
+          // Update form fields with detected city and state
+          form.setValue('city', locationData.city)
+          form.setValue('state', locationData.state)
+
+          setLocLoading(false)
+        } catch (error) {
+          console.error('Error reverse-geocoding location:', error)
+          // Fallback to mock location
+          const defaultLoc = await mockDetectLocation()
+          setLocation({
+            lat: defaultLoc.coordinates[0],
+            lng: defaultLoc.coordinates[1],
+            label: `${defaultLoc.city}, ${defaultLoc.state}`
+          })
+          form.setValue('city', defaultLoc.city)
+          form.setValue('state', defaultLoc.state)
+          setLocError('Location detected with fallback data')
+          setLocLoading(false)
+        }
       },
       () => {
-        setLocation(DEFAULT_LOCATION)
-        setLocError('Location access denied — using default location.')
+        // User denied location permission - use default
+        const defaultLoc = DEFAULT_LOCATION
+        setLocation({
+          lat: defaultLoc.lat,
+          lng: defaultLoc.lng,
+          label: defaultLoc.label
+        })
+        form.setValue('city', 'Hyderabad')
+        form.setValue('state', 'Telangana')
+        setLocError('Location access denied — using Hyderabad as default.')
         setLocLoading(false)
       },
       { timeout: 8000 }
     )
-  }, [])
+  }, [form])
 
-  const handleProofChange = (e) => {
+  const handleProofChange = async (e) => {
     const file = e.target.files?.[0]
     if (!file) return
+    
     if (file.size > 5 * 1024 * 1024) {
       setProofError('File must be under 5 MB.')
       return
     }
+
+    // Validate ID proof image against reference
+    const validation = await validateIdProofImage(file)
+    
+    if (!validation.valid) {
+      setProofError(validation.error)
+      setProofFile(null)
+      setProofPreview(null)
+      return
+    }
+
     setProofFile(file)
     setProofError('')
     const reader = new FileReader()
@@ -226,14 +369,41 @@ function Register() {
     }
   }
 
-  const handleSendOtp = () => {
-    setOtpRequested(true)
+  const handleSendOtp = async () => {
+    const email = form.getValues('email')
+    
+    if (!email) {
+      setOtpNotice('Email address not found. Please go back and enter your email.')
+      setOtpError(true)
+      return
+    }
+
+    setOtpSending(true)
     setOtpError(false)
     setOtpValue('')
-    setOtpNotice('OTP sent to your mobile number.')
     setOtpResetTrigger((prev) => prev + 1)
-    setResend(30)
-    console.info('GigShield demo OTP:', DEMO_OTP)
+
+    // Send OTP to email
+    const result = await sendOtpEmail(email)
+    
+    setOtpSending(false)
+    
+    if (result.success && result.otp) {
+      setCurrentOtp(result.otp)
+      setOtpRequested(true)
+      setResend(30)
+      setOtpNotice(`✓ OTP sent to ${maskEmail(email)}`)
+      
+      // Log OTP for development (remove in production)
+      console.info('Check Email for OTP', {
+        email: maskEmail(email),
+        otp: result.otp,
+        message: 'OTP expires in 5 minutes'
+      })
+    } else {
+      setOtpNotice(result.message || 'Failed to send OTP. Please try again.')
+      setOtpError(true)
+    }
   }
 
   const handleOtpComplete = (value) => {
@@ -250,23 +420,23 @@ function Register() {
       return
     }
 
-    if (otpValue.length !== DEMO_OTP_LENGTH) {
+    if (otpValue.length !== OTP_LENGTH) {
       setOtpError(true)
-      setOtpNotice(`Please enter the ${DEMO_OTP_LENGTH}-digit OTP.`)
+      setOtpNotice(`Please enter the ${OTP_LENGTH}-digit OTP.`)
       return
     }
 
-    if (otpValue !== DEMO_OTP) {
+    if (otpValue !== currentOtp) {
       setOtpError(true)
-      setOtpNotice(`Incorrect OTP. Use demo OTP ${DEMO_OTP}.`)
+      setOtpNotice('Incorrect OTP. Please try again.')
       setOtpResetTrigger((prev) => prev + 1)
       setOtpValue('')
       return
     }
 
     setOtpError(false)
-    setOtpNotice('OTP verified successfully.')
-    setStep(7)
+    setOtpNotice('✓ OTP verified successfully!')
+    setTimeout(() => setStep(7), 600)
   }
 
   const passwordStrength = useMemo(() => {
@@ -310,7 +480,7 @@ function Register() {
         password: form.getValues('password'),
         location,
         trustScore,
-        riskScore: trustScore
+        riskScore: trustScore ?? 50
       }
       
       console.log('Registration payload:', payload)
@@ -542,7 +712,7 @@ function Register() {
             <div className="w-full max-w-sm space-y-3">
               {verifyChecklist.map((item, idx) => {
                 const done = trustScore !== null || idx < verifyIndex
-                const active = !trustScore && idx === verifyIndex
+                const active = trustScore === null && idx === verifyIndex
                 return (
                   <motion.div
                     key={item}
@@ -595,12 +765,23 @@ function Register() {
                   <div className="text-xs text-emerald-600">
                     {trustScore >= 80 ? 'Verified successfully.' : trustScore >= 60 ? 'Verified with minor flags.' : 'Manual review may be needed.'}
                   </div>
+
+                  {trustBreakdown && (
+                    <div className="w-full rounded-lg border border-emerald-200 bg-white px-3 py-2 text-[11px] text-emerald-700">
+                      <div className="font-semibold text-emerald-800">Formula components</div>
+                      <div className="mt-1">Identity: {trustBreakdown.identity}/30</div>
+                      <div>Work profile: {trustBreakdown.workProfile}/35</div>
+                      <div>Location: {trustBreakdown.location}/20</div>
+                      <div>Consistency: {trustBreakdown.consistency}/15</div>
+                    </div>
+                  )}
+
                   <Button onClick={handleNext} className="mt-2 w-full">Continue to OTP</Button>
                 </motion.div>
               )}
             </AnimatePresence>
 
-            {!trustScore && (
+            {trustScore === null && (
               <Button variant="secondary" onClick={() => setStep(4)} className="w-full max-w-sm">
                 Cancel
               </Button>
@@ -610,53 +791,131 @@ function Register() {
 
         {/* ───────── Step 6 – OTP ───────── */}
         {step === 6 && (
-          <div className="mt-8 flex flex-col items-center gap-4 text-center">
+          <div className="mt-8 flex flex-col items-center gap-5 text-center">
+            {/* Header */}
             <div>
-              <h2 className="text-xl font-semibold text-gs-text">Verify your phone</h2>
-              <p className="text-sm text-gs-muted">Step 6 of 7: request OTP, then verify.</p>
+              <h2 className="text-xl font-semibold text-gs-text">Verify your email</h2>
+              <p className="mt-1 text-sm text-gs-muted">Step 6 of 7: we'll send a verification code to your email.</p>
             </div>
 
+            {/* Email Display Card */}
+            <div className="w-full rounded-xl border border-gs-border bg-gradient-to-br from-gs-surface-2 to-white p-4 shadow-sm">
+              <div className="flex items-start gap-3">
+                <div className="mt-1 flex h-10 w-10 items-center justify-center rounded-lg bg-gradient-to-br from-gs-electric/10 to-gs-violet/10">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-gs-electric">
+                    <rect x="2" y="4" width="20" height="16" rx="2" /><path d="m22 7-10 5L2 7" />
+                  </svg>
+                </div>
+                <div className="text-left flex-1">
+                  <div className="text-xs font-medium uppercase tracking-widest text-gs-muted">Email Address</div>
+                  <div className="mt-1.5 text-base font-semibold text-gs-text break-all">{form.getValues('email')}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Send OTP Button */}
             {!otpRequested && (
-              <Button type="button" onClick={handleSendOtp} className="w-full">
-                Send OTP
+              <Button
+                type="button"
+                onClick={handleSendOtp}
+                disabled={otpSending}
+                className="w-full gap-2"
+              >
+                {otpSending ? (
+                  <>
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                    Sending OTP...
+                  </>
+                ) : (
+                  <>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                    </svg>
+                    Send OTP
+                  </>
+                )}
               </Button>
             )}
 
+            {/* Status Message */}
             {otpNotice && (
-              <div className={`w-full rounded-lg px-3 py-2 text-xs ${otpError ? 'border border-gs-danger bg-red-50 text-gs-danger' : 'border border-gs-border bg-gs-surface-2 text-gs-text'}`}>
-                {otpNotice}
+              <div className={`w-full rounded-lg px-4 py-3 text-sm font-medium flex items-start gap-2 ${
+                otpError
+                  ? 'border border-red-200 bg-red-50 text-red-700'
+                  : 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+              }`}>
+                <span className="mt-0.5 flex-shrink-0">
+                  {otpError ? (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+                  ) : (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M20 6L9 17l-5-5" /></svg>
+                  )}
+                </span>
+                <span>{otpNotice}</span>
               </div>
             )}
 
+            {/* OTP Input Section */}
             {otpRequested && (
-              <>
-                <div className="text-[11px] font-semibold text-gs-electric">Demo OTP: {DEMO_OTP}</div>
-                <OTPInput
-                  onComplete={handleOtpComplete}
-                  onChange={setOtpValue}
-                  hasError={otpError}
-                  resetTrigger={otpResetTrigger}
-                  length={DEMO_OTP_LENGTH}
-                />
+              <div className="w-full space-y-5">
+                {/* OTP Input */}
+                <div className="flex flex-col gap-3">
+                  <div className="text-left">
+                    <label className="text-xs font-semibold uppercase tracking-widest text-gs-muted">Enter OTP</label>
+                    <p className="mt-1 text-xs text-gs-muted">Check your email for the verification code</p>
+                  </div>
+                  <OTPInput
+                    onComplete={handleOtpComplete}
+                    onChange={setOtpValue}
+                    hasError={otpError}
+                    resetTrigger={otpResetTrigger}
+                    length={OTP_LENGTH}
+                  />
+                </div>
+
+                {/* Verify Button */}
                 <Button
                   type="button"
                   onClick={handleVerifyOtp}
-                  className="w-full"
-                  disabled={otpValue.length !== DEMO_OTP_LENGTH}
+                  disabled={otpValue.length !== OTP_LENGTH}
+                  className="w-full gap-2"
                 >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M20 6L9 17l-5-5" /></svg>
                   Verify OTP
                 </Button>
-                <div className="text-xs text-gs-dim">
+
+                {/* Resend Section */}
+                <div className="text-xs text-gs-muted">
                   {resend > 0 ? (
-                    `Resend in ${resend}s`
+                    <div className="font-medium">
+                      Resend OTP in <span className="font-semibold text-gs-electric">{resend}s</span>
+                    </div>
                   ) : (
-                    <button type="button" onClick={handleSendOtp} className="font-semibold text-gs-electric">Resend OTP</button>
+                    <div>
+                      Didn't receive the code?{' '}
+                      <button
+                        type="button"
+                        onClick={handleSendOtp}
+                        disabled={otpSending}
+                        className="font-semibold text-gs-electric transition hover:opacity-80 disabled:opacity-50"
+                      >
+                        Resend OTP
+                      </button>
+                    </div>
                   )}
                 </div>
-              </>
+              </div>
             )}
 
-            <Button variant="secondary" onClick={() => setStep(5)} className="mt-2 w-full">Back</Button>
+            {/* Back Button */}
+            <Button
+              variant="secondary"
+              type="button"
+              onClick={() => setStep(5)}
+              className="w-full"
+            >
+              Back
+            </Button>
           </div>
         )}
 

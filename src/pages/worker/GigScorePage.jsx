@@ -9,9 +9,7 @@ function GigScorePage() {
   const {
     gigScore = 0,
     scoreComponents = {},
-    scoreHistory = [],
-    totalHours = 0,
-    totalDistance = 0
+    scoreHistory = []
   } = useDashboardStore()
   const [open, setOpen] = useState(false)
 
@@ -25,19 +23,19 @@ function GigScorePage() {
     {
       label: 'Hours contribution',
       score: hoursScore,
-      description: 'Computed as totalHours x 2.',
+      description: 'Up to 35 points based on weekly hours vs 42-hour target.',
       color: 'border-t-emerald-400'
     },
     {
       label: 'Distance contribution',
       score: distanceScore,
-      description: 'Computed as totalDistance x 1.5.',
+      description: 'Up to 25 points based on weekly distance vs 180 km target.',
       color: 'border-t-gs-electric'
     },
     {
       label: 'Consistency bonus',
       score: consistencyScore,
-      description: 'Based on number of sessions completed this week.',
+      description: 'Up to 40 points based on active days in the last 7 days.',
       color: 'border-t-gs-gold'
     }
   ]
@@ -56,7 +54,7 @@ function GigScorePage() {
       </div>
 
       <div className="sticky top-[72px] z-30 rounded-xl border-l-4 border-l-gs-electric bg-blue-50 px-5 py-3 text-sm text-gs-text">
-        Formula: gigScore = (totalHours x 2) + (totalDistance x 1.5) + consistency
+        Formula: gigScore = consistency (max 40) + hours (max 35) + distance (max 25)
       </div>
 
       <div className="gs-card border-l-4 border-l-gs-electric px-6 py-6">
@@ -73,8 +71,9 @@ function GigScorePage() {
             <div className="rounded-lg border border-gs-border bg-gs-surface-2 px-4 py-3 text-xs text-gs-muted">
               <div className="font-semibold">Score breakdown</div>
               <div className="mt-2 font-mono text-gs-text">
-                ({totalHours.toFixed(2)} x 2) + ({totalDistance.toFixed(2)} x 1.5) + {consistencyScore.toFixed(1)} = {gigScore.toFixed(1)}
+                {consistencyScore.toFixed(1)} + {hoursScore.toFixed(1)} + {distanceScore.toFixed(1)} = {gigScore.toFixed(1)}
               </div>
+              <div className="mt-1">Targets: 5 active days, 42 hours/week, 180 km/week</div>
             </div>
 
             <button
@@ -93,9 +92,9 @@ function GigScorePage() {
                   exit={{ height: 0, opacity: 0 }}
                   className="space-y-2 overflow-hidden border-l-4 border-l-gs-electric bg-white px-4 py-3 text-sm text-gs-muted"
                 >
-                  <div>Total hours: summed from all completed sessions.</div>
-                  <div>Total distance: summed from all session distance logs.</div>
-                  <div>Consistency: weekly session-count bonus.</div>
+                  <div>Consistency: points from active days in the last 7 days.</div>
+                  <div>Hours: normalized against a 42-hour weekly target.</div>
+                  <div>Distance: normalized against a 180 km weekly target.</div>
                 </motion.div>
               ) : null}
             </AnimatePresence>

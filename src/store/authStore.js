@@ -3,6 +3,7 @@ import { eventBus, EVENT_NAMES } from '../utils/eventBus'
 
 const USERS_KEY = 'users'
 const CURRENT_USER_KEY = 'currentUser'
+const WORKER_SESSION_KEY = 'workerSession'
 const STORAGE_UPDATE_EVENT = 'storageUpdate'
 const DEMO_OTP = '1234'
 const PLAN_DURATION_MONTHS = 6
@@ -295,11 +296,28 @@ const persistAuthSession = ({ user }) => {
       role
     })
   )
+
+  if (role === 'worker') {
+    localStorage.setItem(
+      WORKER_SESSION_KEY,
+      JSON.stringify({
+        id,
+        name: name || 'Worker',
+        role: 'worker'
+      })
+    )
+  }
+
   emitStorageUpdate()
 }
 
 const clearAuthSession = () => {
   localStorage.removeItem(CURRENT_USER_KEY)
+  emitStorageUpdate()
+}
+
+const clearWorkerSession = () => {
+  localStorage.removeItem(WORKER_SESSION_KEY)
   emitStorageUpdate()
 }
 
@@ -690,7 +708,11 @@ export const useAuthStore = create((set, get) => ({
   },
 
   logout: () => {
+    const currentRole = get().role
     clearAuthSession()
+    if (currentRole === 'worker') {
+      clearWorkerSession()
+    }
     set({ user: null, role: null, token: null, isAuthenticated: false })
   },
 

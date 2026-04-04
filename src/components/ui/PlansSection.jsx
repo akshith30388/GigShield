@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import PlanCard from './PlanCard'
+import RazorpayPayment from './RazorpayPayment'
+import { useAuthStore } from '../../store/authStore'
 
 function PlansSection({
   plans,
@@ -16,11 +18,15 @@ function PlansSection({
   planCountdown,
   isPlanActive
 }) {
+  const { user } = useAuthStore()
   const [selectedPlanId, setSelectedPlanId] = useState(null)
   const [paymentError, setPaymentError] = useState('')
   const [showSuccessMessage, setShowSuccessMessage] = useState(false)
   const [lastSuccessPlan, setLastSuccessPlan] = useState(null)
   const [lastSuccessAmount, setLastSuccessAmount] = useState(null)
+  const [isRazorpayOpen, setIsRazorpayOpen] = useState(false)
+  const [selectedPlanForPayment, setSelectedPlanForPayment] = useState(null)
+  const [isProcessingPayment, setIsProcessingPayment] = useState(false)
 
   const activeName = useMemo(
     () => String(activePlanName || '').trim().toLowerCase(),
@@ -58,31 +64,56 @@ function PlansSection({
 
     setSelectedPlanId(plan.id)
     setPaymentError('')
+    setSelectedPlanForPayment(plan)
+    setIsRazorpayOpen(true)
+  }
+
+  const handleRazorpaySuccess = async (paymentData) => {
+    if (!selectedPlanForPayment) {
+      setPaymentError('Plan information lost. Please try again.')
+      return
+    }
+
+    setIsProcessingPayment(true)
 
     try {
-      const result = await onPlanSelected(plan, {
-        amount: Number(plan.price),
+      const result = await onPlanSelected(selectedPlanForPayment, {
+        amount: Number(selectedPlanForPayment.price),
         currency: 'INR',
-        method: 'upi',
-        paidAt: new Date().toISOString()
+        method: 'razorpay_upi',
+        paidAt: paymentData.paidAt,
+        razorpay_payment_id: paymentData.razorpay_payment_id,
+        razorpay_order_id: paymentData.razorpay_order_id
       })
 
       if (result?.success === false) {
         setPaymentError(result.message || 'Payment could not be completed. Please try again.')
+        setIsProcessingPayment(false)
         return
       }
 
-      setLastSuccessPlan(plan.name)
-      setLastSuccessAmount(Number(plan.price))
+      setLastSuccessPlan(selectedPlanForPayment.name)
+      setLastSuccessAmount(Number(selectedPlanForPayment.price))
       setShowSuccessMessage(true)
+      setSelectedPlanForPayment(null)
+      setIsProcessingPayment(false)
+      setSelectedPlanId(null)
+
       setTimeout(() => {
         setShowSuccessMessage(false)
-      }, 3500)
-      window.alert('Payment successful! Your plan is now active.')
+      }, 4000)
     } catch (error) {
-      console.error('Error selecting plan:', error)
-      setPaymentError('Payment could not be completed. Please try again.')
+      console.error('Error processing plan activation:', error)
+      setPaymentError('Payment verification failed. Please try again.')
+      setIsProcessingPayment(false)
     }
+  }
+
+  const handleRazorpayError = (errorMsg) => {
+    console.error('Razorpay error:', errorMsg)
+    setPaymentError(errorMsg || 'Payment failed. Please try again.')
+    setIsProcessingPayment(false)
+    setSelectedPlanId(null)
   }
 
   if (!plans || plans.length === 0) {
@@ -163,7 +194,7 @@ function PlansSection({
               isRecommended={plan.recommended}
               isSelected={selectedPlanId === plan.id}
               isActive={isActive}
-              isLoading={loadingPlanId === plan.id}
+              isLoading={loadingPlanId === plan.id || (selectedPlanId === plan.id && isProcessingPayment)}
               isPurchaseDisabled={Boolean(isPlanActive) && !isActive}
               disabledReason="You already have an active plan. You can purchase again after expiry."
               onSelect={() => handlePayThroughUpi(plan)}
@@ -204,6 +235,24 @@ function PlansSection({
           </div>
         </motion.div>
       )}
+
+      {/* Razorpay Payment Modal */}
+      <RazorpayPayment
+        plan={selectedPlanForPayment}
+        userDetails={{
+          name: user?.name || 'Worker',
+          email: user?.email || '',
+          phone: user?.phone || ''
+        }}
+        isOpen={isRazorpayOpen}
+        onClose={() => {
+          setIsRazorpayOpen(false)
+          setSelectedPlanForPayment(null)
+          setSelectedPlanId(null)
+        }}
+        onSuccess={handleRazorpaySuccess}
+        onError={handleRazorpayError}
+      />
     </motion.div>
   )
 }

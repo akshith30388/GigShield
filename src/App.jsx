@@ -15,6 +15,7 @@ const WorkTracker = lazy(() => import('./pages/worker/WorkTracker'))
 const GigScorePage = lazy(() => import('./pages/worker/GigScorePage'))
 const Claims = lazy(() => import('./pages/worker/Claims'))
 const Alerts = lazy(() => import('./pages/worker/Alerts'))
+const Profile = lazy(() => import('./pages/worker/Profile'))
 const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'))
 const AdminOverview = lazy(() => import('./pages/admin/AdminOverview'))
 const Disruptions = lazy(() => import('./pages/admin/Disruptions'))
@@ -102,7 +103,7 @@ function App() {
               }
             >
               <Route index element={<Overview />} />
-              <Route path="profile" element={<Navigate to="/dashboard" replace />} />
+              <Route path="profile" element={<Profile />} />
               <Route path="policy" element={<Policy />} />
               <Route path="work" element={<WorkTracker />} />
               <Route path="gigscore" element={<GigScorePage />} />

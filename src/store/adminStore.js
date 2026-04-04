@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { eventBus, EVENT_NAMES } from '../utils/eventBus'
+import { useStrictSync } from '../utils/strictSync'
 
 const ADMIN_CREDENTIALS = {
   phone: '9999999999',
@@ -21,6 +22,7 @@ const DEFAULT_STATS = {
 const USERS_KEY = 'users'
 const CURRENT_USER_KEY = 'currentUser'
 const STORAGE_UPDATE_EVENT = 'storageUpdate'
+const SYNC_TIMESTAMP_KEY = 'gigshieldSyncTimestamp'
 
 const toNumber = (value, fallback = 0) => {
   const parsed = Number(value)
@@ -30,10 +32,26 @@ const toNumber = (value, fallback = 0) => {
 const dispatchStorageUpdate = () => {
   if (typeof window === 'undefined') return
 
+  const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+
   try {
-    window.dispatchEvent(new Event(STORAGE_UPDATE_EVENT))
+    localStorage.setItem(SYNC_TIMESTAMP_KEY, String(timestamp))
   } catch {
-    // Ignore dispatch failures in unsupported environments.
+    // Ignore localStorage sync timestamp failures.
+  }
+
+  try {
+    window.dispatchEvent(
+      new CustomEvent(STORAGE_UPDATE_EVENT, {
+        detail: { timestamp }
+      })
+    )
+  } catch {
+    try {
+      window.dispatchEvent(new Event(STORAGE_UPDATE_EVENT))
+    } catch {
+      // Ignore dispatch failures in unsupported environments.
+    }
   }
 }
 
@@ -91,6 +109,27 @@ const normalizeClaimRecord = (claim = {}, user = {}) => {
   const amount = toNumber(claim.amount ?? claim.payout ?? claim.calculated, 0)
   const timestamp = claim.timestamp || claim.date || new Date().toISOString()
   const userKey = String(user.phone || user.id || claim.workerId || claim.phone || '').trim()
+  const evidenceSource =
+    claim?.evidence && typeof claim.evidence === 'object' ? claim.evidence : null
+  const evidenceGps =
+    evidenceSource?.gps && typeof evidenceSource.gps === 'object'
+      ? {
+          latitude: toNumber(evidenceSource.gps.latitude, 0),
+          longitude: toNumber(evidenceSource.gps.longitude, 0),
+          accuracy: toNumber(evidenceSource.gps.accuracy, 0),
+          capturedAt: evidenceSource.gps.capturedAt || timestamp
+        }
+      : null
+  const evidence = evidenceSource
+    ? {
+        fileName: String(evidenceSource.fileName || ''),
+        mimeType: String(evidenceSource.mimeType || 'image/jpeg'),
+        imageData:
+          typeof evidenceSource.imageData === 'string' ? evidenceSource.imageData : null,
+        gps: evidenceGps,
+        capturedAt: evidenceSource.capturedAt || timestamp
+      }
+    : null
 
   return {
     id: claim.id || `CLM-${userKey || 'GEN'}-${new Date(timestamp).getTime() || Date.now()}`,
@@ -106,7 +145,8 @@ const normalizeClaimRecord = (claim = {}, user = {}) => {
     fraudRiskScore: toNumber(claim.fraudRiskScore ?? user.riskScore, 0),
     timestamp,
     date: claim.date || timestamp,
-    zone: claim.zone || user.city || 'Hyderabad'
+    zone: claim.zone || user.city || 'Hyderabad',
+    evidence
   }
 }
 
@@ -962,8 +1002,11 @@ export const useAdminStore = create((set, get) => ({
         }
       )
 
+      // Upsert claim into worker record (STRICT SYNC)
       upsertUserInUsers(workerId, (current) => {
         const existingClaims = Array.isArray(current?.claims) ? current.claims : []
+        
+        // Remove duplicate claims by ID
         const nextClaims = [normalizedClaim, ...existingClaims].filter(
           (claim, index, claimList) =>
             claimList.findIndex((item) => item?.id === claim?.id) === index
@@ -981,14 +1024,28 @@ export const useAdminStore = create((set, get) => ({
           fraudFlags:
             nextRiskScore > 60
               ? toNumber(current?.fraudFlags, 0) + 1
-              : toNumber(current?.fraudFlags, 0)
+              : toNumber(current?.fraudFlags, 0),
+          lastClaimAt: new Date().toISOString()
         }
       })
 
+      // STRICT SYNC: Send acknowledgment back to worker
+      if (claimData?.transactionId) {
+        try {
+          useStrictSync.acknowledgeClaimSync(claimData.transactionId)
+          console.log('[ADMIN_ACK] Acknowledged claim transaction:', claimData.transactionId)
+        } catch (ackError) {
+          console.warn('[ADMIN_ACK_ERROR]', ackError.message)
+          // Continue anyway - not critical
+        }
+      }
+
       get().hydrate()
       dispatchStorageUpdate()
+
+      console.log('[ADMIN_SYNC] Claim recorded for worker:', workerId, 'Claim ID:', claimData?.id)
     } catch (error) {
-      console.error('Error handling claim trigger:', error)
+      console.error('[ADMIN_ERROR] Error handling claim trigger:', error)
     }
   },
 

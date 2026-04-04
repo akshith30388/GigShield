@@ -34,7 +34,7 @@ function PlanCard({
       whileHover={!isLoading && !isSelected && !isPurchaseDisabled ? 'hover' : ''}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      className={`relative rounded-2xl transition-all duration-300 ${
+      className={`relative rounded-2xl transition-all duration-300 flex flex-col ${
         isActive
           ? 'card-active border-2 border-emerald-400 bg-gradient-to-br from-emerald-50 to-white shadow-[0_8px_24px_rgba(16,185,129,0.18)]'
           : isRecommended
@@ -79,13 +79,13 @@ function PlanCard({
       )}
 
       {/* Plan Name */}
-      <div className="mb-4">
+      <div className="mb-3">
         <h3 className="text-xl font-bold text-gs-text">{plan.name} Plan</h3>
         <p className="text-xs text-gs-muted mt-1">{plan.description}</p>
       </div>
 
       {/* Price Section */}
-      <div className="mb-6 space-y-2">
+      <div className="mb-3 space-y-1">
         <div className="flex items-baseline gap-1">
           <span className="text-3xl font-bold text-gs-text">₹{plan.price}</span>
           <span className="text-sm text-gs-muted">/week</span>
@@ -95,48 +95,43 @@ function PlanCard({
         </div>
       </div>
 
-      {/* Cost Breakdown */}
-      <div className="mb-6 space-y-2 p-3 rounded-lg bg-gs-surface">
-        <div className="flex justify-between text-sm">
+      {/* Cost Breakdown - Super Compact */}
+      <div className="mb-2 space-y-0.5 p-1.5 rounded-lg bg-gs-surface text-xs">
+        <div className="flex justify-between">
           <span className="text-gs-muted">Monthly:</span>
           <span className="font-semibold text-gs-text">₹{Math.round(plan.price * 4.33)}</span>
         </div>
-        <div className="flex justify-between text-sm">
+        <div className="flex justify-between">
           <span className="text-gs-muted">Yearly:</span>
           <span className="font-semibold text-gs-text">₹{plan.price * 52}</span>
         </div>
       </div>
 
-      {/* 3-Year Projection */}
-      <div className="mb-6 p-3 rounded-lg bg-blue-50 border border-blue-200">
-        <div className="text-xs text-blue-900 font-semibold mb-1">Over 3 years:</div>
-        <div className="text-sm text-blue-800">
-          You pay <span className="font-bold">₹{threeYearCost}</span> {'->'}{' '}
-          <span className="font-bold">protected up to ₹{potentialCoverage.toLocaleString()}</span>
+      {/* 3-Year Projection - Super Compact */}
+      <div className="mb-2 p-1.5 rounded-lg bg-blue-50 border border-blue-200 text-xs">
+        <div className="font-semibold text-blue-900 mb-0.5">Over 3 years:</div>
+        <div className="text-blue-800 text-xs leading-tight">
+          Pay <span className="font-bold">₹{threeYearCost}</span> → <span className="font-bold">₹{potentialCoverage.toLocaleString()}</span>
         </div>
-        <div className="mt-1 text-xs font-semibold text-blue-900">Worker Value: {valueMultiple}</div>
+        <div className="mt-0.5 font-semibold text-blue-900 text-xs">Value: {valueMultiple}</div>
       </div>
 
-      {/* Plan economics */}
-      <div className="mb-6 flex items-center justify-between rounded-lg border border-gs-border bg-gs-surface px-3 py-2 text-xs">
-        <span className="text-gs-muted">Model ROI</span>
-        <span className="font-bold text-gs-text">{plan.roi?.roi || 'N/A'}</span>
-      </div>
-
-      {/* Select Button */}
+      {/* Select Button - Always visible at bottom */}
       <motion.button
         whileTap={{ scale: 0.98 }}
         onClick={onSelect}
         disabled={isLoading || isPurchaseDisabled || isActive}
-        className={`w-full py-3 px-4 rounded-lg font-semibold text-sm transition-all duration-200 ${
-          isActive
+        className={`w-full py-2.5 px-4 rounded-lg font-semibold text-sm transition-all duration-200 ${
+          isLoading || isPurchaseDisabled || isActive
+            ? 'bg-slate-200 text-slate-600 border border-slate-300 cursor-not-allowed'
+            : isActive
             ? 'bg-emerald-500 text-white'
             : isSelected
-            ? 'bg-gs-cyan text-white shadow-lg'
+            ? 'bg-cyan-600 text-white shadow-lg'
             : isRecommended
-              ? 'bg-gradient-to-r from-gs-cyan to-gs-electric text-white hover:shadow-lg'
+              ? 'bg-gradient-to-r from-cyan-600 to-sky-700 text-white hover:shadow-lg'
               : 'bg-gs-surface text-gs-text hover:bg-gs-border'
-        } ${isLoading || isPurchaseDisabled || isActive ? 'opacity-75 cursor-not-allowed' : ''}`}
+        }`}
       >
         {isLoading ? (
           <span className="flex items-center justify-center gap-2">
@@ -157,7 +152,7 @@ function PlanCard({
       </motion.button>
 
       {isPurchaseDisabled && !isActive ? (
-        <div className="mt-2 text-[11px] font-medium text-gs-warning">{disabledReason}</div>
+        <div className="mt-1 text-[10px] font-medium text-gs-warning text-center">{disabledReason}</div>
       ) : null}
 
       {/* Hover Indicator */}

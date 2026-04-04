@@ -12,8 +12,15 @@ export const classifyArea = (city) => {
   const cityNormalized = city.toLowerCase().trim()
 
   // Explicit city buckets from plan tables
-  const urbanCities = ['hyderabad', 'mumbai', 'delhi', 'bangalore', 'bengaluru']
-  const semiUrbanCities = ['warangal', 'vijayawada', 'indore', 'salem', 'coimbatore', 'nagpur']
+  const urbanCities = ['hyderabad', 'mumbai', 'delhi', 'bangalore', 'bengaluru', 'pune', 'ahmedabad', 
+    'jaipur', 'lucknow', 'surat', 'noida', 'gurgaon', 'gurugram', 'chandigarh', 'kochi', 'indore', 
+    'bhopal', 'visakhapatnam', 'thiruvananthapuram', 'kolkata', 'chennai']
+  
+  const semiUrbanCities = ['warangal', 'vijayawada', 'salem', 'coimbatore', 'nagpur', 'mysuru', 
+    'mysore', 'mangalore', 'mangaluru', 'hubli', 'belgaum', 'belagavi', 'guntur', 'nashik', 
+    'aurangabad', 'rajkot', 'vadodara', 'jodhpur', 'udaipur', 'agra', 'varanasi', 'dehradun', 
+    'ranchi', 'raipur', 'bhubaneswar', 'madurai', 'tiruchirappalli', 'kozhikode', 'thrissur']
+  
   const semiRuralCities = ['smalltown1', 'smalltown2']
 
   if (urbanCities.includes(cityNormalized)) return 'urban'
@@ -36,7 +43,9 @@ export const classifyArea = (city) => {
     return 'semi-urban'
   }
 
-  return 'rural'
+  // Improved default: most gig workers are in urban/semi-urban areas
+  // If we can't classify, default to semi-urban rather than rural
+  return 'semi-urban'
 }
 
 /**
@@ -103,7 +112,8 @@ export const mockDetectLocation = async () => {
     { city: 'Indore', state: 'Madhya Pradesh', coordinates: [22.7196, 75.8577] }
   ]
   
-  return mockLocations[Math.floor(Math.random() * mockLocations.length)]
+  // Return Hyderabad as default if coordinates are not specified or available
+  return mockLocations[0]
 }
 
 /**

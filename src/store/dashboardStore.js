@@ -1,11 +1,17 @@
 import { create } from 'zustand'
 import { classifyArea, calculateRiskScore } from '../utils/areaClassification'
 import { generatePlansForUser } from '../utils/planConfig'
+import { calculateGigScoreForWindow } from '../utils/scoreFormulas'
+import { useAuthStore } from './authStore'
 import { eventBus, EVENT_NAMES } from '../utils/eventBus'
+import { getAllWeatherData, getWeatherSeverity } from '../api/client'
+import { strictSyncEngine, useStrictSync } from '../utils/strictSync'
 
 const USERS_KEY = 'users'
 const CURRENT_USER_KEY = 'currentUser'
+const WORKER_SESSION_KEY = 'workerSession'
 const STORAGE_UPDATE_EVENT = 'storageUpdate'
+const SYNC_TIMESTAMP_KEY = 'gigshieldSyncTimestamp'
 const PLAN_BLOCK_MESSAGE =
   'You already have an active plan. You can purchase again after expiry.'
 const PLAN_DURATION_MONTHS = 6
@@ -66,10 +72,26 @@ const dispatchStorageUpdate = () => {
     return
   }
 
+  const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+
   try {
-    window.dispatchEvent(new Event(STORAGE_UPDATE_EVENT))
+    localStorage.setItem(SYNC_TIMESTAMP_KEY, String(timestamp))
   } catch {
-    // Ignore dispatch failures in unsupported environments.
+    // Ignore localStorage sync timestamp failures.
+  }
+
+  try {
+    window.dispatchEvent(
+      new CustomEvent(STORAGE_UPDATE_EVENT, {
+        detail: { timestamp }
+      })
+    )
+  } catch {
+    try {
+      window.dispatchEvent(new Event(STORAGE_UPDATE_EVENT))
+    } catch {
+      // Ignore dispatch failures in unsupported environments.
+    }
   }
 }
 
@@ -81,12 +103,35 @@ const readWorkerUser = () => {
     authUser = {}
   }
 
-  if (authUser?.role && authUser.role !== 'worker') {
-    return {}
+  let workerKey = ''
+
+  if (authUser?.role === 'worker') {
+    workerKey = String(authUser?.id || authUser?.phone || '').trim()
   }
 
-  const workerKey = String(authUser?.id || authUser?.phone || '').trim()
   if (!workerKey) {
+    try {
+      const workerSession =
+        JSON.parse(localStorage.getItem(WORKER_SESSION_KEY) || '{}') || {}
+      workerKey = String(workerSession?.id || workerSession?.phone || '').trim()
+    } catch {
+      workerKey = ''
+    }
+  }
+
+  if (!workerKey) {
+    const authState = useAuthStore.getState?.()
+    if (authState?.role === 'worker' && authState?.user) {
+      const workerFromAuth = authState.user
+      return {
+        ...workerFromAuth,
+        id: workerFromAuth?.id || workerFromAuth?.phone || '',
+        phone: workerFromAuth?.phone || workerFromAuth?.id || '',
+        name: workerFromAuth?.name || 'Worker',
+        role: 'worker'
+      }
+    }
+
     return {}
   }
 
@@ -272,13 +317,44 @@ const normalizeClaim = (claim = {}) => {
       ? 'Fraud Review'
       : 'Pending'
   const amount = toNumber(claim?.amount ?? claim?.payout ?? claim?.calculated, 0)
+  const evidenceSource =
+    claim?.evidence && typeof claim.evidence === 'object' ? claim.evidence : null
+
+  const gps =
+    evidenceSource?.gps && typeof evidenceSource.gps === 'object'
+      ? {
+          latitude: toNumber(evidenceSource.gps.latitude, 0),
+          longitude: toNumber(evidenceSource.gps.longitude, 0),
+          accuracy: toNumber(evidenceSource.gps.accuracy, 0),
+          capturedAt:
+            toValidDate(evidenceSource.gps.capturedAt)?.toISOString() ||
+            new Date().toISOString()
+        }
+      : null
+
+  const evidence = evidenceSource
+    ? {
+        fileName: String(evidenceSource.fileName || ''),
+        mimeType: String(evidenceSource.mimeType || 'image/jpeg'),
+        imageData:
+          typeof evidenceSource.imageData === 'string'
+            ? evidenceSource.imageData
+            : null,
+        gps,
+        capturedAt:
+          toValidDate(evidenceSource.capturedAt)?.toISOString() ||
+          new Date().toISOString()
+      }
+    : null
 
   return {
     id: claim?.id || `CLM-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
     amount,
     reason: claim?.reason || claim?.disruption || 'Disruption claim',
+    disruption: claim?.disruption || claim?.reason || 'Disruption claim',
     status,
-    date: toValidDate(claim?.date)?.toISOString() || new Date().toISOString()
+    date: toValidDate(claim?.date)?.toISOString() || new Date().toISOString(),
+    evidence
   }
 }
 
@@ -359,63 +435,43 @@ const buildWeeklyActivity = (sessions = []) => {
 const calculateScoreBundle = (sessions = []) => {
   const normalizedSessions = (sessions || []).map((session) => normalizeSession(session))
   const totals = calculateTotals(normalizedSessions)
-  const weekStart = startOfDay(new Date())
-  weekStart.setDate(weekStart.getDate() - 6)
-
-  const sessionsThisWeek = normalizedSessions.filter((session) => {
-    const endedAt = toValidDate(session?.endedAt || session?.date)
-    return endedAt ? endedAt >= weekStart : false
+  const currentWindow = calculateGigScoreForWindow(normalizedSessions, {
+    endDate: new Date(),
+    windowDays: 7
   })
-
-  const consistency = Number((sessionsThisWeek.length * 4).toFixed(1))
-  const hoursScore = Number((totals.totalHours * 2).toFixed(1))
-  const distanceScore = Number((totals.totalDistance * 1.5).toFixed(1))
-  const gigScore = Number((hoursScore + distanceScore + consistency).toFixed(1))
 
   const scoreHistory = []
   for (let index = 6; index >= 0; index -= 1) {
     const day = startOfDay(new Date())
     day.setDate(day.getDate() - index)
-
-    const rollingStart = startOfDay(day)
-    rollingStart.setDate(rollingStart.getDate() - 6)
-
-    const rollingSessions = normalizedSessions.filter((session) => {
-      const endedAt = toValidDate(session?.endedAt || session?.date)
-      if (!endedAt) return false
-      return endedAt >= rollingStart && endedAt <= day
+    const rollingWindow = calculateGigScoreForWindow(normalizedSessions, {
+      endDate: day,
+      windowDays: 7
     })
-
-    const rollingTotals = calculateTotals(rollingSessions)
-    const rollingConsistency = rollingSessions.length * 4
-    const rollingScore =
-      rollingTotals.totalHours * 2 +
-      rollingTotals.totalDistance * 1.5 +
-      rollingConsistency
 
     scoreHistory.push({
       week: getShortDay(day),
-      score: Number(rollingScore.toFixed(1))
+      score: Number(rollingWindow.gigScore.toFixed(1))
     })
   }
 
   return {
     totalHours: Number(totals.totalHours.toFixed(2)),
     totalDistance: Number(totals.totalDistance.toFixed(2)),
-    gigScore,
+    gigScore: currentWindow.gigScore,
     scoreComponents: {
-      consistency,
-      hours: hoursScore,
-      distance: distanceScore,
-      movement: distanceScore,
-      patterns: hoursScore
+      consistency: currentWindow.components.consistency,
+      hours: currentWindow.components.hours,
+      distance: currentWindow.components.distance,
+      movement: currentWindow.components.movement,
+      patterns: currentWindow.components.patterns
     },
     weeklyActivity: buildWeeklyActivity(normalizedSessions),
     scoreHistory
   }
 }
 
-const buildRiskSummary = (riskLogs = []) => {
+const buildRiskSummary = (riskLogs = [], weatherData = null) => {
   const highCount = riskLogs.filter(
     (log) => String(log?.severity).toLowerCase() === 'high'
   ).length
@@ -423,9 +479,36 @@ const buildRiskSummary = (riskLogs = []) => {
     (log) => String(log?.severity).toLowerCase() === 'medium'
   ).length
 
+  let weatherStatus = highCount > 0 ? 'Severe' : mediumCount > 0 ? 'Moderate' : 'Clear'
+  let aqiValue = `${Math.max(90, 120 + highCount * 20 + mediumCount * 10)}`
+
+  // Override with real weather data if available
+  if (weatherData?.weather) {
+    const temp = toNumber(weatherData.weather?.temperature, 25)
+    const humidity = toNumber(weatherData.weather?.humidity, 50)
+    const windSpeed = toNumber(weatherData.weather?.windSpeed, 5)
+    const description = String(weatherData.weather?.description || '').toLowerCase()
+
+    // Map weather conditions to risk level
+    if (description.includes('thunder') || description.includes('storm') || windSpeed > 40) {
+      weatherStatus = 'Severe'
+    } else if (description.includes('rain') || description.includes('drizzle') || windSpeed > 25) {
+      weatherStatus = 'Moderate'
+    } else if (description.includes('cloud') || humidity > 80) {
+      weatherStatus = 'Moderate'
+    } else {
+      weatherStatus = 'Clear'
+    }
+  }
+
+  if (weatherData?.aqi) {
+    const level = toNumber(weatherData.aqi?.level, 100)
+    aqiValue = `${Math.min(500, Math.max(0, level))}`
+  }
+
   return {
-    weather: highCount > 0 ? 'Severe' : mediumCount > 0 ? 'Moderate' : 'Clear',
-    aqi: `${Math.max(90, 120 + highCount * 20 + mediumCount * 10)}`,
+    weather: weatherStatus,
+    aqi: aqiValue,
     alerts: `${riskLogs.length} active logs`
   }
 }
@@ -661,7 +744,32 @@ const defaultDashboardState = {
   planStartDate: null,
   planExpiryDate: null,
   planCountdown: null,
-  planRestrictionMessage: ''
+  planRestrictionMessage: '',
+  weather: {
+    temperature: 0,
+    humidity: 0,
+    windSpeed: 0,
+    description: 'Clear',
+    severity: 'Low',
+    lastUpdated: null
+  },
+  aqi: {
+    level: 0,
+    pm25: 0,
+    pm10: 0,
+    no2: 0,
+    o3: 0,
+    so2: 0,
+    co: 0,
+    category: 'Good'
+  },
+  forecast: [],
+  weatherAlert: {
+    type: 'Normal',
+    message: 'All systems normal',
+    severity: 'Low'
+  },
+  weatherLoading: false
 }
 
 export const useDashboardStore = create((set, get) => ({
@@ -761,6 +869,12 @@ export const useDashboardStore = create((set, get) => ({
         loading: false,
         error: null
       })
+
+      // Fetch weather data asynchronously after dashboard loads
+      await get().fetchWeatherAlerts(
+        toNumber(syncedRecord?.latitude, 17.3850),
+        toNumber(syncedRecord?.longitude, 78.4867)
+      )
     } catch {
       set({
         loading: false,
@@ -937,10 +1051,11 @@ export const useDashboardStore = create((set, get) => ({
     return { success: true, session }
   },
 
-  submitClaim: async ({ amount, reason }) => {
+  submitClaim: async ({ amount, reason, evidence = null }) => {
     const claimAmount = toNumber(amount, 0)
     const claimReason = String(reason || '').trim()
 
+    // Validate basic requirements
     if (claimAmount <= 0 || !claimReason) {
       return {
         success: false,
@@ -948,55 +1063,115 @@ export const useDashboardStore = create((set, get) => ({
       }
     }
 
+    // Normalize evidence with strict validation
+    const normalizedEvidence =
+      evidence && typeof evidence === 'object'
+        ? {
+            fileName: String(evidence.fileName || ''),
+            mimeType: String(evidence.mimeType || 'image/jpeg'),
+            imageData:
+              typeof evidence.imageData === 'string' ? evidence.imageData : null,
+            gps:
+              evidence.gps && typeof evidence.gps === 'object'
+                ? {
+                    latitude: toNumber(evidence.gps.latitude, 0),
+                    longitude: toNumber(evidence.gps.longitude, 0),
+                    accuracy: toNumber(evidence.gps.accuracy, 0),
+                    capturedAt:
+                      toValidDate(evidence.gps.capturedAt)?.toISOString() ||
+                      new Date().toISOString()
+                  }
+                : null,
+            capturedAt:
+              toValidDate(evidence.capturedAt)?.toISOString() ||
+              new Date().toISOString()
+          }
+        : null
+
+    // Create normalized claim
     const claim = normalizeClaim({
-      id: `CLM-${Date.now()}`,
+      id: `CLM-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       amount: claimAmount,
       reason: claimReason,
       status: 'Pending',
-      date: new Date().toISOString()
+      date: new Date().toISOString(),
+      evidence: normalizedEvidence
     })
 
-    const updatedRecord = updateCurrentWorkerInUsers(
-      (current) => {
-        const existingClaims = (current?.claims || []).map((item) => normalizeClaim(item))
+    try {
+      // Get worker identity
+      const worker = readWorkerUser()
+      const workerId = worker?.phone || worker?.id
+
+      if (!workerId) {
         return {
-          ...current,
-          claims: [claim, ...existingClaims]
+          success: false,
+          message: 'Worker identity not found. Please log in again.'
         }
-      },
-      true
-    )
+      }
 
-    const updatedClaims = (updatedRecord?.claims || []).map((item) => normalizeClaim(item))
-    const totalPayouts = Number(
-      updatedClaims
-        .filter((item) => String(item?.status).toLowerCase() === 'paid')
-        .reduce((sum, item) => sum + toNumber(item?.amount, 0), 0)
-        .toFixed(2)
-    )
+      // USE STRICT SYNC: Add claim with atomic transaction and acknowledgment
+      const syncResult = await useStrictSync.submitClaimWithSync(workerId, claim)
 
-    set({
-      claims: updatedClaims,
-      totalPayouts,
-      error: null
-    })
+      // Update local state
+      const updatedRecord = updateCurrentWorkerInUsers(
+        (current) => {
+          const existingClaims = (current?.claims || []).map((item) => normalizeClaim(item))
+          return {
+            ...current,
+            claims: [claim, ...existingClaims]
+          }
+        },
+        true
+      )
 
-    const worker = readWorkerUser()
-    eventBus.emit(EVENT_NAMES.CLAIM_TRIGGERED, {
-      id: claim.id,
-      workerId: worker?.phone || worker?.id,
-      workerName: worker?.name,
-      amount: claim.amount,
-      disruption: claim.reason,
-      reason: claim.reason,
-      status: 'pending',
-      fraudRiskScore: toNumber(updatedRecord?.riskScore, toNumber(worker?.riskScore, 0)),
-      timestamp: claim.date,
-      date: claim.date,
-      zone: get().currentSession?.zone || 'Hitech City'
-    })
+      const updatedClaims = (updatedRecord?.claims || []).map((item) => normalizeClaim(item))
+      const totalPayouts = Number(
+        updatedClaims
+          .filter((item) => String(item?.status).toLowerCase() === 'paid')
+          .reduce((sum, item) => sum + toNumber(item?.amount, 0), 0)
+          .toFixed(2)
+      )
 
-    return { success: true, claim }
+      set({
+        claims: updatedClaims,
+        totalPayouts,
+        error: null
+      })
+
+      // Emit event for admin sync
+      eventBus.emit(EVENT_NAMES.CLAIM_TRIGGERED, {
+        id: claim.id,
+        workerId: workerId,
+        workerPhone: workerId,
+        workerName: worker?.name,
+        amount: claim.amount,
+        disruption: claim.reason,
+        reason: claim.reason,
+        status: 'pending',
+        fraudRiskScore: toNumber(updatedRecord?.riskScore, toNumber(worker?.riskScore, 0)),
+        timestamp: claim.date,
+        date: claim.date,
+        zone: get().currentSession?.zone || 'Hitech City',
+        evidence: claim.evidence || null,
+        transactionId: syncResult.transactionId
+      })
+
+      return {
+        success: true,
+        claim,
+        transactionId: syncResult.transactionId,
+        message: 'Claim submitted successfully.'
+      }
+    } catch (error) {
+      console.error('[CLAIM_ERROR]', error.message)
+      set({ error: error.message })
+
+      return {
+        success: false,
+        message: error.message || 'Failed to submit claim. Please try again.'
+      }
+    }
   },
 
   generateRiskAlert: async () => {
@@ -1290,5 +1465,65 @@ export const useDashboardStore = create((set, get) => ({
       planCountdown: null,
       planRestrictionMessage: ''
     })
+  },
+
+  fetchWeatherAlerts: async (latitude = 17.3850, longitude = 78.4867) => {
+    set({ weatherLoading: true, error: null })
+
+    try {
+      const weatherData = await getAllWeatherData(latitude, longitude, 'Hyderabad')
+
+      if (weatherData?.weather) {
+        const severity = getWeatherSeverity(weatherData.weather)
+        const aqiLevel = toNumber(weatherData?.aqi?.level, 0)
+
+        set({
+          weather: {
+            temperature: toNumber(weatherData.weather?.temperature, 0),
+            humidity: toNumber(weatherData.weather?.humidity, 0),
+            windSpeed: toNumber(weatherData.weather?.windSpeed, 0),
+            description: weatherData.weather?.description || 'Clear',
+            severity,
+            lastUpdated: weatherData.timestamp || new Date().toISOString()
+          },
+          aqi: {
+            level: aqiLevel,
+            pm25: toNumber(weatherData?.aqi?.pm25, 0),
+            pm10: toNumber(weatherData?.aqi?.pm10, 0),
+            no2: toNumber(weatherData?.aqi?.no2, 0),
+            o3: toNumber(weatherData?.aqi?.o3, 0),
+            so2: toNumber(weatherData?.aqi?.so2, 0),
+            co: toNumber(weatherData?.aqi?.co, 0),
+            category: aqiLevel <= 50 ? 'Good' : aqiLevel <= 100 ? 'Satisfactory' : aqiLevel <= 200 ? 'Moderately Polluted' : aqiLevel <= 300 ? 'Poor' : aqiLevel <= 400 ? 'Very Poor' : 'Severe'
+          },
+          forecast: (weatherData?.forecast || []).map((day) => ({
+            date: day?.date || '',
+            tempMax: toNumber(day?.maxTemp, 0),
+            tempMin: toNumber(day?.minTemp, 0),
+            description: day?.description || '',
+            humidity: toNumber(day?.humidity, 0)
+          })),
+          weatherAlert: weatherData?.alert || {
+            type: 'Normal',
+            message: 'All systems normal',
+            severity: 'Low'
+          },
+          risk: buildRiskSummary(get().alerts || [], {
+            weather: weatherData.weather,
+            aqi: weatherData.aqi
+          }),
+          weatherLoading: false,
+          error: null
+        })
+      } else {
+        throw new Error('Invalid weather data')
+      }
+    } catch (error) {
+      console.error('Weather fetch error:', error)
+      set({
+        weatherLoading: false,
+        error: 'Unable to fetch weather data. Using cached information.'
+      })
+    }
   }
 }))
